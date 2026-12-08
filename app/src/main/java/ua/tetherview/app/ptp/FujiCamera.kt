@@ -18,6 +18,13 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
     @Volatile var lastFrameError: String = ""
         private set
 
+    enum class Refresh { UNKNOWN, STREAM, REOPEN }
+
+    /** Як оновлюється кадр: камера сама (STREAM) чи після нового InitiateOpenCapture (REOPEN). */
+    @Volatile var refresh = Refresh.UNKNOWN
+    private var lastHash = 0
+    private var sameCount = 0
+
     private var openCaptureTid: Int? = null
     private var tetherReady = true
     private var previousPriority: Long? = null
@@ -108,6 +115,9 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
     /** Запускає live view і повертає назву способу, який спрацював. */
     fun startLiveView(): String {
         liveMethod = null
+        refresh = Refresh.UNKNOWN
+        lastHash = 0
+        sameCount = 0
         log("Live view: спроба 1 — пряме зчитування кадру")
         if (tryGrab(3, 100) != null) {
             liveMethod = "direct"
@@ -174,6 +184,61 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
             return null
         }
         return if (off == 0) d else d.copyOfRange(off, d.size)
+    }
+
+    private fun restartCapture(): Boolean {
+        val tid = openCaptureTid
+        if (tid != null) {
+            try { tx(Ptp.OC_TERMINATE_OPEN_CAPTURE, intArrayOf(tid)) } catch (ignored: PtpException) {}
+            openCaptureTid = null
+        }
+        val r = tx(Ptp.OC_INITIATE_OPEN_CAPTURE, intArrayOf(0, 0))
+        if (!r.ok) {
+            lastFrameError = "InitiateOpenCapture → " + Ptp.responseName(r.code)
+            return false
+        }
+        openCaptureTid = ptp.lastTid
+        return true
+    }
+
+    /** Наступний НОВИЙ кадр live view з автоматичним вибором способу оновлення. */
+    fun nextFrame(): ByteArray? {
+        if (refresh == Refresh.REOPEN && liveMethod == "open-capture") {
+            if (!restartCapture()) return null
+        }
+        val f = grabLiveFrame() ?: return null
+        val h = f.contentHashCode()
+        if (refresh == Refresh.UNKNOWN) {
+            if (lastHash != 0 && h == lastHash) {
+                sameCount++
+                if (sameCount >= 3) {
+                    refresh = if (liveMethod == "open-capture") Refresh.REOPEN else Refresh.STREAM
+                    log("Кадри не оновлюються — перемикаюсь на перезапуск захоплення перед кожним кадром")
+                }
+            } else if (lastHash != 0) {
+                refresh = Refresh.STREAM
+                log("Камера оновлює кадри сама — потоковий режим")
+            }
+        }
+        lastHash = h
+        return f
+    }
+
+    /** Діагностика: скільки різних кадрів і з якою швидкістю дає кожен спосіб. */
+    fun benchmark(frames: Int = 15) {
+        for (mode in listOf(Refresh.STREAM, Refresh.REOPEN)) {
+            refresh = mode
+            val hashes = HashSet<Int>()
+            var got = 0
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            repeat(frames) {
+                val f = nextFrame()
+                if (f != null) { got++; hashes.add(f.contentHashCode()) }
+            }
+            val ms = android.os.SystemClock.elapsedRealtime() - t0
+            log("  ${mode.name}: кадрів $got/$frames, різних ${hashes.size}, ${ms / frames} мс/кадр (≈${if (ms > 0) frames * 1000 / ms else 0} fps)")
+        }
+        refresh = Refresh.UNKNOWN
     }
 
     fun stopLiveView() {

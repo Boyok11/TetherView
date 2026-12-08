@@ -180,7 +180,7 @@ class LiveActivity : Activity(), CameraHub.Listener {
                 while (running) {
                     var jpeg: ByteArray? = null
                     try {
-                        jpeg = cam.grabLiveFrame()
+                        jpeg = cam.nextFrame()
                     } catch (e: Exception) {
                         CameraHub.log("Кадр: ${e.message}")
                     }

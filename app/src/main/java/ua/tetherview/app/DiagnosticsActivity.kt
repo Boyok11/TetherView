@@ -194,24 +194,11 @@ class DiagnosticsActivity : Activity(), CameraHub.Listener {
     private fun testLive(cam: FujiCamera) {
         CameraHub.log("── Тест live view ──")
         val method = cam.startLiveView()
-        CameraHub.log("Спосіб: $method")
-        var total = 0L
-        var bytes = 0L
-        var got = 0
-        repeat(10) {
-            val t = SystemClock.elapsedRealtime()
-            val f = cam.grabLiveFrame()
-            total += SystemClock.elapsedRealtime() - t
-            if (f != null) {
-                got++
-                bytes += f.size
-            }
-        }
-        cam.stopLiveView()
-        if (got > 0) {
-            CameraHub.log("Кадрів: $got/10, у середньому ${total / 10} мс і ${bytes / got / 1024} КБ на кадр")
-        } else {
-            CameraHub.log("Кадрів не отримано: ${cam.lastFrameError}")
+        CameraHub.log("Спосіб запуску: $method. Порівнюю способи оновлення кадру…")
+        try {
+            cam.benchmark(15)
+        } finally {
+            cam.stopLiveView()
         }
     }
 
