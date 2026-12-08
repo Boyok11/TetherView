@@ -25,7 +25,20 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
         get() = info?.model?.takeIf { it.isNotBlank() } ?: "Камера Fujifilm"
 
     fun open() {
-        val r = ptp.transaction(Ptp.OC_OPEN_SESSION, intArrayOf(1))
+        val st = ptp.deviceStatus()
+        log("Стан PTP-пристрою: " + if (st < 0) "не прочитано" else Ptp.responseName(st))
+        val drained = ptp.drain()
+        if (drained > 0) log("Вичитано $drained байт залишків попередньої сесії")
+        val r = try {
+            ptp.transaction(Ptp.OC_OPEN_SESSION, intArrayOf(1))
+        } catch (e: PtpException) {
+            log("OpenSession: ${e.message} — скидаю USB і пробую ще раз")
+            ptp.resetDevice()
+            Thread.sleep(300)
+            ptp.drain()
+            ptp.resetTransactionIds()
+            ptp.transaction(Ptp.OC_OPEN_SESSION, intArrayOf(1))
+        }
         when (r.code) {
             Ptp.RC_OK -> log("PTP-сесію відкрито")
             Ptp.RC_SESSION_ALREADY_OPEN -> log("PTP-сесія вже була відкрита")

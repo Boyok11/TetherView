@@ -122,8 +122,11 @@ object CameraHub {
 
     fun connect(dev: UsbDevice) {
         val manager = usb ?: return
-        if (state == State.CONNECTING) return
-        if (state == State.CONNECTED && camera != null && device?.deviceName == dev.deviceName) return
+        synchronized(this) {
+            if (state == State.CONNECTING) return
+            if (state == State.CONNECTED && camera != null && device?.deviceName == dev.deviceName) return
+            state = State.CONNECTING
+        }
         setState(State.CONNECTING, "Під'єднання…")
         executor.execute {
             try {

@@ -128,7 +128,7 @@ class MainActivity : Activity(), CameraHub.Listener {
         )
         steps.forEachIndexed { i, s -> help.addView(stepRow(i + 1, s), Ui.matchWrap(this, if (i == 0) 0 else 14)) }
         root.addView(help, Ui.matchWrap(this, 10))
-        root.addView(Ui.text(this, "Версія 0.1 · дослідна збірка", 12f, Ui.TEXT_3), Ui.matchWrap(this, 20))
+        root.addView(Ui.text(this, "Версія 0.2 · дослідна збірка", 12f, Ui.TEXT_3), Ui.matchWrap(this, 20))
 
         return ScrollView(this).apply {
             isFillViewport = true

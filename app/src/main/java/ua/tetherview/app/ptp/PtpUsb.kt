@@ -6,6 +6,7 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -92,7 +93,10 @@ class PtpUsb private constructor(
         while (off < arr.size) {
             val len = minOf(OUT_CHUNK, arr.size - off)
             val n = conn.bulkTransfer(epOut, arr, off, len, DEFAULT_TIMEOUT)
-            if (n <= 0) throw PtpException("Не вдалося надіслати команду камері")
+            if (n <= 0) {
+                log("USB write: результат $n, ${len} байт, пакет ${epOut.maxPacketSize}")
+                throw PtpException("Не вдалося надіслати команду камері")
+            }
             off += n
         }
         // Пакет кратний розміру USB-пакета завершуємо пакетом нульової довжини.
@@ -102,12 +106,40 @@ class PtpUsb private constructor(
     private fun readChunk(timeoutMs: Int): Int {
         var zeroReads = 0
         while (true) {
+            val t0 = SystemClock.elapsedRealtime()
             val n = conn.bulkTransfer(epIn, chunk, chunk.size, timeoutMs)
-            if (n < 0) throw PtpException("Камера не відповідає (USB timeout)")
+            val dt = SystemClock.elapsedRealtime() - t0
+            if (n < 0) {
+                val kind = if (dt < timeoutMs / 2) "помилка читання USB" else "камера не відповідає (тайм-аут)"
+                log("USB read: результат $n за $dt мс, буфер ${chunk.size} байт")
+                throw PtpException("$kind, $dt мс")
+            }
             if (n > 0) return n
             if (++zeroReads > 4) throw PtpException("Камера надсилає порожні пакети")
         }
     }
+
+    /** PTP «Get Device Status»: код стану камери (0x2001 — готова) або -1. */
+    fun deviceStatus(): Int = synchronized(lock) {
+        val buf = ByteArray(32)
+        val n = conn.controlTransfer(0xA1, 0x67, 0, intf.id, buf, buf.size, 1000)
+        if (n < 4) -1 else (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
+    }
+
+    /** Вичитує залишки попередніх незавершених передач. */
+    fun drain() = synchronized(lock) {
+        carry = ByteArray(0)
+        var total = 0
+        repeat(8) {
+            val n = conn.bulkTransfer(epIn, chunk, chunk.size, 50)
+            if (n <= 0) return@synchronized total
+            total += n
+        }
+        total
+    }
+
+    /** Наступна команда отримає tid 0 — як того вимагає OpenSession. */
+    fun resetTransactionIds() = synchronized(lock) { nextTid = 0 }
 
     private fun readContainer(timeoutMs: Int): Container {
         var head = carry
@@ -154,7 +186,7 @@ class PtpUsb private constructor(
 
     companion object {
         const val DEFAULT_TIMEOUT = 5000
-        private const val CHUNK = 512 * 1024
+        private const val CHUNK = 16 * 1024
         private const val OUT_CHUNK = 16 * 1024
         private const val MAX_CONTAINER = 64 * 1024 * 1024
 
@@ -197,6 +229,8 @@ class PtpUsb private constructor(
             val name = device.productName ?: device.deviceName
             log("USB: " + name + String.format(", VID=%04X PID=%04X, клас інтерфейсу %d",
                 device.vendorId, device.productId, chosen.interfaceClass))
+            log(String.format("USB: bulk IN 0x%02X (%d Б), bulk OUT 0x%02X (%d Б), ендпоінтів %d",
+                inEp.address, inEp.maxPacketSize, outEp.address, outEp.maxPacketSize, chosen.endpointCount))
             return PtpUsb(conn, chosen, inEp, outEp, log)
         }
     }
