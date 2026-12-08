@@ -84,7 +84,7 @@ class DiagnosticsActivity : Activity(), CameraHub.Listener {
         ), Ui.matchWrap(this, 14))
         root.addView(buttonRow(
             "Тест live view" to { withCamera { testLive(it) } },
-            "Скинути USB" to { withCamera { c -> CameraHub.log("USB reset: " + if (c.ptp.resetDevice()) "OK" else "помилка") } },
+            "Скинути USB" to { withCamera { c -> CameraHub.log("USB reset: " + if (c.ptp.resetDevice()) "OK" else "помилка"); Thread.sleep(300); c.ptp.drain(); c.reopenSession() } },
         ), Ui.matchWrap(this, 8))
         root.addView(buttonRow(
             "Поділитися логом" to { shareLog() },
@@ -174,13 +174,19 @@ class DiagnosticsActivity : Activity(), CameraHub.Listener {
         log("Формати зйомки: " + i.captureFormats.joinToString(" ") { Ptp.hex4(it) })
         log("InitiateOpenCapture: " + if (cam.supportsOp(Ptp.OC_INITIATE_OPEN_CAPTURE)) "так" else "ні")
         log("Властивість D207 (режим керування): " + if (cam.supportsProp(Ptp.FUJI_PRIORITY_MODE)) "так" else "ні")
+        val (readable, total) = cam.countReadableProps()
+        log("Доступних для читання налаштувань: $readable з $total")
+        if (total > 0 && readable * 4 < total) {
+            log("⚠ Камера майже нічого не дозволяє читати. Імовірно, вибрано режим USB CARD READER або " +
+                "USB RAW CONV./BACKUP RESTORE, а не USB TETHER SHOOTING.")
+        }
     }
 
     private fun dumpProps(cam: FujiCamera) {
         val props = cam.info?.properties ?: return
         CameraHub.log("── Значення властивостей (${props.size}) ──")
         for (p in props) {
-            val r = cam.ptp.transaction(Ptp.OC_GET_DEVICE_PROP_VALUE, intArrayOf(p))
+            val r = cam.tx(Ptp.OC_GET_DEVICE_PROP_VALUE, intArrayOf(p))
             CameraHub.log(Ptp.hex4(p) + " = " + if (r.ok) Ptp.hexDump(r.data, 24) else Ptp.responseName(r.code))
         }
     }
@@ -226,7 +232,7 @@ class DiagnosticsActivity : Activity(), CameraHub.Listener {
         withCamera { cam ->
             CameraHub.log("→ ${Ptp.hex4(op)} ${params.joinToString(" ") { String.format("%08X", it) }}")
             val t = SystemClock.elapsedRealtime()
-            val r = cam.ptp.transaction(op, params)
+            val r = cam.tx(op, params)
             val ms = SystemClock.elapsedRealtime() - t
             CameraHub.log("← ${Ptp.responseName(r.code)} за $ms мс, параметри: " +
                 r.params.joinToString(" ") { String.format("%08X", it) })

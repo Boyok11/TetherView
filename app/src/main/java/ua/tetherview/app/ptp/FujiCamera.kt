@@ -19,6 +19,7 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
         private set
 
     private var openCaptureTid: Int? = null
+    private var tetherReady = true
     private var previousPriority: Long? = null
 
     val displayName: String
@@ -52,16 +53,39 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
         log("Камера: ${parsed.manufacturer} ${parsed.model}, прошивка ${parsed.deviceVersion}")
     }
 
+    /** Транзакція, яка сама перевідкриває сесію, якщо камера її «забула» (напр. після скидання USB). */
+    fun tx(code: Int, params: IntArray = IntArray(0), dataOut: ByteArray? = null): PtpResponse {
+        val r = ptp.transaction(code, params, dataOut)
+        if (r.code != 0x2003) return r
+        log("Камера повідомила SessionNotOpen — відкриваю сесію знову")
+        reopenSession()
+        return ptp.transaction(code, params, dataOut)
+    }
+
+    fun reopenSession() {
+        ptp.resetTransactionIds()
+        val r = ptp.transaction(Ptp.OC_OPEN_SESSION, intArrayOf(1))
+        log("OpenSession → ${Ptp.responseName(r.code)}")
+    }
+
+    /** Евристика: у режимі USB TETHER SHOOTING камера дозволяє читати свої налаштування (D0xx/D1xx). */
+    fun countReadableProps(): Pair<Int, Int> {
+        val props = info?.properties ?: return 0 to 0
+        var ok = 0
+        for (p in props) if (tx(Ptp.OC_GET_DEVICE_PROP_VALUE, intArrayOf(p)).ok) ok++
+        return ok to props.size
+    }
+
     fun supportsOp(op: Int): Boolean = info?.operations?.contains(op) ?: true
     fun supportsProp(prop: Int): Boolean = info?.properties?.contains(prop) ?: false
 
     fun readPropValue(code: Int): ByteArray? {
-        val r = ptp.transaction(Ptp.OC_GET_DEVICE_PROP_VALUE, intArrayOf(code))
+        val r = tx(Ptp.OC_GET_DEVICE_PROP_VALUE, intArrayOf(code))
         return if (r.ok) r.data else null
     }
 
     private fun propDataType(code: Int): Int {
-        val r = ptp.transaction(Ptp.OC_GET_DEVICE_PROP_DESC, intArrayOf(code))
+        val r = tx(Ptp.OC_GET_DEVICE_PROP_DESC, intArrayOf(code))
         val d = r.data
         if (!r.ok || d == null || d.size < 4) return 0x0004
         return (d[2].toInt() and 0xFF) or ((d[3].toInt() and 0xFF) shl 8)
@@ -76,7 +100,7 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
             else -> 2
         }
         val bytes = ByteArray(size) { i -> ((value shr (8 * i)) and 0xFF).toByte() }
-        val r = ptp.transaction(Ptp.OC_SET_DEVICE_PROP_VALUE, intArrayOf(code), bytes)
+        val r = tx(Ptp.OC_SET_DEVICE_PROP_VALUE, intArrayOf(code), bytes)
         log("  SetDevicePropValue ${Ptp.hex4(code)} = $value → ${Ptp.responseName(r.code)}")
         if (!r.ok) throw PtpException("SetDevicePropValue: " + Ptp.responseName(r.code))
     }
@@ -91,20 +115,22 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
         }
 
         log("Live view: спроба 2 — керування з ПК + InitiateOpenCapture")
+        tetherReady = true
         if (supportsProp(Ptp.FUJI_PRIORITY_MODE)) {
             try {
                 previousPriority = readPropValue(Ptp.FUJI_PRIORITY_MODE)?.let { Ptp.leValue(it) }
                 setPropAuto(Ptp.FUJI_PRIORITY_MODE, 2)
             } catch (e: Exception) {
                 log("  D207: ${e.message}")
+                tetherReady = false
             }
         } else {
             log("  Камера не заявляє властивість D207 — пропускаю")
         }
         if (supportsOp(Ptp.OC_INITIATE_OPEN_CAPTURE)) {
-            val r = ptp.transaction(Ptp.OC_INITIATE_OPEN_CAPTURE, intArrayOf(0, 0))
+            val r = tx(Ptp.OC_INITIATE_OPEN_CAPTURE, intArrayOf(0, 0))
             log("  InitiateOpenCapture → ${Ptp.responseName(r.code)}")
-            if (r.ok) openCaptureTid = ptp.lastTid
+            if (r.ok) openCaptureTid = ptp.lastTid else tetherReady = false
         } else {
             log("  InitiateOpenCapture не підтримується")
         }
@@ -113,6 +139,10 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
             return "open-capture"
         }
         stopLiveView()
+        if (!tetherReady) {
+            throw PtpException("Камера не дозволяє дистанційне керування — схоже, вона не в режимі USB TETHER SHOOTING. " +
+                "Перевірте: SET UP → CONNECTION SETTING → PC CONNECTION MODE.")
+        }
         throw PtpException("Камера не віддає кадри live view ($lastFrameError). Відкрийте «Діагностику» і надішліть лог.")
     }
 
@@ -132,7 +162,7 @@ class FujiCamera(val ptp: PtpUsb, private val log: (String) -> Unit) {
 
     /** Один кадр live view (JPEG) або null, якщо камера його не віддала. */
     fun grabLiveFrame(): ByteArray? {
-        val r = ptp.transaction(Ptp.OC_GET_OBJECT, intArrayOf(Ptp.FUJI_LIVEVIEW_HANDLE))
+        val r = tx(Ptp.OC_GET_OBJECT, intArrayOf(Ptp.FUJI_LIVEVIEW_HANDLE))
         val d = r.data
         if (!r.ok || d == null) {
             lastFrameError = "GetObject → " + Ptp.responseName(r.code)
