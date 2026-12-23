@@ -17,7 +17,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -39,6 +41,9 @@ class LiveActivity : Activity(), CaptureHub.Listener, TextureView.SurfaceTexture
     private lateinit var titleText: TextView
     private lateinit var fpsText: TextView
     private lateinit var modeBtn: ToolButton
+    private lateinit var sidePanel: View
+    private lateinit var topBar: View
+    private var hintShown = false
 
     private val overlay get() = monitor.hud
     private val handler = Handler(Looper.getMainLooper())
@@ -100,6 +105,21 @@ class LiveActivity : Activity(), CaptureHub.Listener, TextureView.SurfaceTexture
             CaptureHub.State.ERROR -> CaptureHub.message
             CaptureHub.State.NEED_CAMERA_PERMISSION -> "Потрібен дозвіл «Камера».\nПоверніться на головний екран."
             else -> "Карту захвату від'єднано"
+        }
+    }
+
+    /** Ховає або повертає панелі; без них відео займає весь екран. */
+    private fun toggleUi() {
+        val show = sidePanel.visibility != View.VISIBLE
+        val v = if (show) View.VISIBLE else View.GONE
+        sidePanel.visibility = v
+        topBar.visibility = v
+        monitor.layoutParams = (monitor.layoutParams as FrameLayout.LayoutParams).apply {
+            rightMargin = if (show) dp(PANEL_DP) else 0
+        }
+        if (!show && !hintShown) {
+            hintShown = true
+            Toast.makeText(this, "Двічі торкніться екрана, щоб повернути панелі", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -224,13 +244,22 @@ class LiveActivity : Activity(), CaptureHub.Listener, TextureView.SurfaceTexture
     }
 
     private fun buildUi(): View {
-        val panelW = dp(88)
+        val panelW = dp(PANEL_DP)
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         monitor = MonitorView(this)
         root.addView(monitor, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
         ).apply { rightMargin = panelW })
+
+        val taps = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent) = true
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                toggleUi()
+                return true
+            }
+        })
+        monitor.setOnTouchListener { _, e -> taps.onTouchEvent(e) }
 
         // Бічна панель інструментів
         val panel = LinearLayout(this).apply {
@@ -277,6 +306,7 @@ class LiveActivity : Activity(), CaptureHub.Listener, TextureView.SurfaceTexture
         panel.addView(Ui.text(this, "Кадр", 10f, Ui.TEXT_2), LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT,
         ).apply { topMargin = dp(6) })
+        sidePanel = panel
         root.addView(panel, FrameLayout.LayoutParams(panelW, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.END))
 
         // Верхня панель
@@ -303,6 +333,7 @@ class LiveActivity : Activity(), CaptureHub.Listener, TextureView.SurfaceTexture
             .apply { leftMargin = dp(4) })
         fpsText = Ui.text(this, "", 12f, Ui.TEXT_2).apply { typeface = Typeface.MONOSPACE }
         top.addView(fpsText)
+        topBar = top
         root.addView(top, FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP,
         ).apply { rightMargin = panelW })
@@ -357,6 +388,7 @@ class LiveActivity : Activity(), CaptureHub.Listener, TextureView.SurfaceTexture
     }
 
     private companion object {
+        const val PANEL_DP = 88
         const val MIN_FRAMES = 3
         const val WATCHDOG_MS = 500L
         const val START_TIMEOUT_MS = 5000L
