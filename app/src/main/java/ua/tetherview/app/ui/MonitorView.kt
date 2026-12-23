@@ -7,10 +7,51 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup
 
-/** Показує кадри live view з накладками: сітка, рамки кадрування, гістограма. */
-class LiveView(ctx: Context) : View(ctx) {
+/** Вікно монітора: відео з карти захвату, вписане з правильними пропорціями, і накладки поверх. */
+class MonitorView(ctx: Context) : ViewGroup(ctx) {
+    val video = TextureView(ctx)
+    val hud = OverlayView(ctx)
+    private var videoW = 16
+    private var videoH = 9
+
+    init {
+        setBackgroundColor(Color.BLACK)
+        addView(video)
+        addView(hud)
+    }
+
+    fun setVideoSize(w: Int, h: Int) {
+        videoW = w
+        videoH = h
+        requestLayout()
+    }
+
+    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+        val w = MeasureSpec.getSize(widthSpec)
+        val h = MeasureSpec.getSize(heightSpec)
+        setMeasuredDimension(w, h)
+        val s = minOf(w.toFloat() / videoW, h.toFloat() / videoH)
+        video.measure(exactly((videoW * s).toInt()), exactly((videoH * s).toInt()))
+        hud.measure(exactly(w), exactly(h))
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val vl = (r - l - video.measuredWidth) / 2
+        val vt = (b - t - video.measuredHeight) / 2
+        video.layout(vl, vt, vl + video.measuredWidth, vt + video.measuredHeight)
+        hud.layout(0, 0, r - l, b - t)
+        hud.setVideoRect(video.left, video.top, video.right, video.bottom)
+    }
+
+    private fun exactly(v: Int) = MeasureSpec.makeMeasureSpec(maxOf(1, v), MeasureSpec.EXACTLY)
+}
+
+/** Накладки монітора: сітка, рамки кадрування, гістограма, повідомлення. */
+class OverlayView(ctx: Context) : View(ctx) {
 
     class Guide(val label: String, val ratio: Float)
 
@@ -31,20 +72,22 @@ class LiveView(ctx: Context) : View(ctx) {
         set(v) { field = v; invalidate() }
     var showHistogram = false
         set(v) { field = v; invalidate() }
-    var message: String? = "Під'єднання до камери…"
-        set(v) { field = v; postInvalidate() }
+    var message: String? = null
+        set(v) { if (field != v) { field = v; invalidate() } }
 
-    @Volatile private var frame: Bitmap? = null
-    @Volatile private var hist: FloatArray? = null
+    private var hist: FloatArray? = null
 
-    fun setFrame(b: Bitmap, h: FloatArray?) {
-        frame = b
+    fun setHistogram(h: FloatArray) {
         hist = h
-        postInvalidate()
+        invalidate()
+    }
+
+    fun setVideoRect(l: Int, t: Int, r: Int, b: Int) {
+        img.set(l.toFloat(), t.toFloat(), r.toFloat(), b.toFloat())
+        invalidate()
     }
 
     private val d = resources.displayMetrics.density
-    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x99FFFFFF.toInt(); strokeWidth = 1f * d; style = Paint.Style.STROKE
     }
@@ -65,32 +108,18 @@ class LiveView(ctx: Context) : View(ctx) {
     private val area = RectF()
 
     override fun onDraw(c: Canvas) {
-        c.drawColor(Color.BLACK)
-        val bmp = frame
-        if (bmp == null) {
-            drawMessage(c)
-            return
-        }
-        val vw = width.toFloat()
-        val vh = height.toFloat()
-        val s = minOf(vw / bmp.width, vh / bmp.height)
-        val dw = bmp.width * s
-        val dh = bmp.height * s
-        img.set((vw - dw) / 2f, (vh - dh) / 2f, (vw + dw) / 2f, (vh + dh) / 2f)
-        c.drawBitmap(bmp, null, img, bmpPaint)
-
         area.set(img)
         val g = guide
         if (g != null) drawGuide(c, g)
         if (showGrid) drawGrid(c)
         if (showHistogram) drawHistogram(c)
-        val m = message
-        if (m != null) c.drawText(m, vw / 2f, img.top + 28f * d, msgPaint)
+        drawMessage(c)
     }
 
     private fun drawMessage(c: Canvas) {
         val m = message ?: return
         val lines = m.split('\n')
+        c.drawRect(img, shadePaint)
         var y = height / 2f - (lines.size - 1) * 11f * d
         for (line in lines) {
             c.drawText(line, width / 2f, y, msgPaint)
@@ -143,12 +172,10 @@ class LiveView(ctx: Context) : View(ctx) {
 /** Гістограма яскравості (64 стовпчики, нормовано до 0..1). */
 object Histogram {
     fun compute(src: Bitmap): FloatArray {
-        val w = 160
-        val h = maxOf(1, src.height * w / maxOf(1, src.width))
-        val small = Bitmap.createScaledBitmap(src, w, h, false)
+        val w = src.width
+        val h = src.height
         val px = IntArray(w * h)
-        small.getPixels(px, 0, w, 0, 0, w, h)
-        if (small !== src) small.recycle()
+        src.getPixels(px, 0, w, 0, 0, w, h)
         val bins = IntArray(64)
         for (p in px) {
             val r = (p shr 16) and 0xFF

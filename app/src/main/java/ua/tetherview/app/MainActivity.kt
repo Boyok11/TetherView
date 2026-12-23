@@ -1,11 +1,15 @@
 package ua.tetherview.app
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -15,18 +19,18 @@ import android.widget.ScrollView
 import android.widget.TextView
 import ua.tetherview.app.ui.Ui
 
-/** Головний екран: картка камери, кнопки «Трансляція» та «Діагностика», інструкція. */
-class MainActivity : Activity(), CameraHub.Listener {
+/** Головний екран: картка карти захвату, кнопки «Трансляція» та «Діагностика», інструкція. */
+class MainActivity : Activity(), CaptureHub.Listener {
     private lateinit var nameText: TextView
     private lateinit var statusDot: GradientDrawable
     private lateinit var statusText: TextView
     private lateinit var detailsText: TextView
     private lateinit var liveBtn: TextView
-    private var permissionAsked = false
+    private var cameraAsked = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        CameraHub.init(this)
+        CaptureHub.init(this)
         setContentView(buildUi())
     }
 
@@ -34,25 +38,45 @@ class MainActivity : Activity(), CameraHub.Listener {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
-            permissionAsked = false
-            CameraHub.ensureConnected(askPermission = true)
+            CaptureHub.connect(force = true)
         }
     }
 
     override fun onResume() {
         super.onResume()
-        CameraHub.addListener(this)
+        CaptureHub.addListener(this)
         render()
-        CameraHub.ensureConnected(askPermission = !permissionAsked)
-        permissionAsked = true
+        CaptureHub.connect()
     }
 
     override fun onPause() {
-        CameraHub.removeListener(this)
+        CaptureHub.removeListener(this)
         super.onPause()
     }
 
-    override fun onCameraState() = render()
+    override fun onCaptureState() {
+        render()
+        if (CaptureHub.state == CaptureHub.State.NEED_CAMERA_PERMISSION && !cameraAsked) {
+            cameraAsked = true
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+        }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, permissions, results)
+        if (code == REQUEST_CAMERA && results.firstOrNull() == PackageManager.PERMISSION_GRANTED) CaptureHub.connect()
+    }
+
+    private fun onCardTap() {
+        if (CaptureHub.state != CaptureHub.State.NEED_CAMERA_PERMISSION) {
+            CaptureHub.connect(force = true)
+        } else if (shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+        } else {
+            // Android більше не показує запит, лишаються тільки налаштування застосунку.
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
 
     private fun dp(v: Int) = Ui.dp(this, v)
 
@@ -62,14 +86,12 @@ class MainActivity : Activity(), CameraHub.Listener {
             setPadding(dp(20), dp(32), dp(20), dp(28))
         }
         root.addView(Ui.text(this, "TetherView", 28f, bold = true))
-        root.addView(Ui.text(this, "Живе зображення з камери по USB", 14f, Ui.TEXT_2), Ui.matchWrap(this, 6))
+        root.addView(Ui.text(this, "Монітор камери через HDMI-карту захвату", 14f, Ui.TEXT_2), Ui.matchWrap(this, 6))
 
-        // Картка камери
+        // Картка карти захвату
         val card = Ui.card(this).apply {
             isClickable = true
-            setOnClickListener {
-                CameraHub.ensureConnected(askPermission = true)
-            }
+            setOnClickListener { onCardTap() }
         }
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -87,7 +109,7 @@ class MainActivity : Activity(), CameraHub.Listener {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), 0, 0, 0)
         }
-        nameText = Ui.text(this, "Камера не під'єднана", 20f, bold = true)
+        nameText = Ui.text(this, "Карту не під'єднано", 20f, bold = true)
         col.addView(nameText)
         val st = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -121,14 +143,15 @@ class MainActivity : Activity(), CameraHub.Listener {
             Ui.matchWrap(this, 36))
         val help = Ui.card(this)
         val steps = listOf(
-            "На камері: SET UP → CONNECTION SETTING → PC CONNECTION MODE → USB TETHER SHOOTING AUTO.",
-            "Під'єднайте камеру до телефона кабелем USB-C ↔ USB-C.",
-            "У системному вікні дозвольте TetherView доступ до камери.",
+            "На X-T4 у меню MOVIE SETTING: 4K MOVIE OUTPUT → 4K на карту, FHD на HDMI. Для чистої картинки вимкніть HDMI OUTPUT INFO DISPLAY.",
+            "З'єднайте камеру з картою захвату кабелем micro-HDMI ↔ HDMI.",
+            "Вставте карту захвату в USB-C телефона й увімкніть камеру.",
+            "Дозвольте доступ до «Камери» та USB-пристрою. Android вважає карту захвату зовнішньою камерою.",
             "Натисніть «Трансляція».",
         )
         steps.forEachIndexed { i, s -> help.addView(stepRow(i + 1, s), Ui.matchWrap(this, if (i == 0) 0 else 14)) }
         root.addView(help, Ui.matchWrap(this, 10))
-        root.addView(Ui.text(this, "Версія 0.4 · дослідна збірка", 12f, Ui.TEXT_3), Ui.matchWrap(this, 20))
+        root.addView(Ui.text(this, "Версія ${packageManager.getPackageInfo(packageName, 0).versionName} · дослідна збірка", 12f, Ui.TEXT_3), Ui.matchWrap(this, 20))
 
         return ScrollView(this).apply {
             isFillViewport = true
@@ -150,25 +173,31 @@ class MainActivity : Activity(), CameraHub.Listener {
     }
 
     private fun render() {
-        val cam = CameraHub.camera
-        val st = CameraHub.state
-        nameText.text = cam?.displayName ?: "Камера не під'єднана"
+        val st = CaptureHub.state
+        val dev = CaptureHub.device
+        nameText.text = if (dev != null) CaptureHub.deviceName else "Карту не під'єднано"
         val (color, label) = when (st) {
-            CameraHub.State.CONNECTED -> Ui.OK to "Під'єднано по USB"
-            CameraHub.State.CONNECTING -> Ui.WARN to "Під'єднання…"
-            CameraHub.State.ERROR -> Ui.ERR to "Помилка"
-            CameraHub.State.DISCONNECTED -> Ui.TEXT_2 to "Очікування USB"
+            CaptureHub.State.CONNECTED -> Ui.OK to "Готово до трансляції"
+            CaptureHub.State.CONNECTING -> Ui.WARN to "Під'єднання…"
+            CaptureHub.State.NEED_CAMERA_PERMISSION -> Ui.WARN to "Потрібен дозвіл «Камера»"
+            CaptureHub.State.ERROR -> Ui.ERR to "Помилка"
+            CaptureHub.State.DISCONNECTED -> Ui.TEXT_2 to "Очікування USB"
         }
         statusDot.setColor(color)
         statusText.text = label
-        val info = cam?.info
-        detailsText.text = when {
-            info != null -> "Серійний №: ${info.serial.ifBlank { "—" }}\nПрошивка: ${info.deviceVersion.ifBlank { "—" }}"
-            st == CameraHub.State.ERROR -> CameraHub.message + "\n\nПеревірте режим USB на камері та кабель, потім торкніться картки."
-            else -> "Під'єднайте камеру — застосунок знайде її автоматично."
+        detailsText.text = when (st) {
+            CaptureHub.State.CONNECTED ->
+                "Режим: " + (CaptureHub.savedMode ?: CaptureHub.autoModes().firstOrNull())?.label
+            CaptureHub.State.ERROR -> CaptureHub.message + "\n\nПерепід'єднайте карту або торкніться картки."
+            CaptureHub.State.NEED_CAMERA_PERMISSION -> "Торкніться картки, щоб дати дозвіл."
+            else -> "Вставте HDMI-карту захвату, застосунок знайде її автоматично."
         }
-        val ready = st == CameraHub.State.CONNECTED
+        val ready = st == CaptureHub.State.CONNECTED
         liveBtn.isEnabled = ready
         liveBtn.alpha = if (ready) 1f else 0.35f
+    }
+
+    private companion object {
+        const val REQUEST_CAMERA = 1
     }
 }

@@ -17,6 +17,11 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      # Сталий debug-ключ, щоб нову збірку можна було ставити поверх попередньої.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: debug-keystore-v1
       - name: Build debug APK
         run: chmod +x gradlew && ./gradlew :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
@@ -33,3 +38,13 @@ jobs:
           gh release create latest TetherView.apk \
             --title "TetherView — остання збірка" \
             --notes "Збірка ${GITHUB_SHA::7}. Відкрийте TetherView.apk на телефоні, щоб встановити."
+      - name: Publish HDMI test build
+        if: github.ref == 'refs/heads/hdmi-capture'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk TetherView-HDMI.apk
+          gh release delete hdmi-test -y --cleanup-tag || true
+          gh release create hdmi-test TetherView-HDMI.apk --prerelease --target "$GITHUB_SHA" \
+            --title "TetherView HDMI — тестова збірка" \
+            --notes "Збірка ${GITHUB_SHA::7}. Монітор через HDMI-карту захвату. Стару версію TetherView перед встановленням видаліть."

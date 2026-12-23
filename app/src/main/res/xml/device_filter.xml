@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Fujifilm -->
-    <usb-device vendor-id="1227" />
+    <!-- Будь-який пристрій USB Video Class: HDMI-карти захвату -->
+    <usb-device class="14" />
 </resources>

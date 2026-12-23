@@ -11,8 +11,10 @@ android {
         applicationId = "ua.tetherview.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
+
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -33,4 +35,9 @@ android {
     lint {
         abortOnError = false
     }
+}
+
+dependencies {
+    // Доступ до UVC (libusb + libuvc + libjpeg-turbo), Apache 2.0
+    implementation("com.herohan:UVCAndroid:1.0.13")
 }
